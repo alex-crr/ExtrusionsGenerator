@@ -1,7 +1,7 @@
 import adsk.core
 import traceback
 
-from . import commands, config
+from . import branch_info, commands, config
 
 def run(context):
     try:
@@ -32,7 +32,10 @@ def stop(context):
         
         # Fallback cleanup - directly remove the command definition
         try:
-            cmdId = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_extrusion'
+            cmdId = branch_info.scoped_id(
+                f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_extrusion',
+                config.ADDIN_PATH,
+            )
             
             # Clean up the UI manually as a fallback
             workspace = ui.workspaces.itemById('FusionSolidEnvironment')

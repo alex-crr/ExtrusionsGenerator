@@ -5,7 +5,7 @@ import os
 import traceback
 
 # Relative import: a bare `import config` can pick up another add-in's module.
-from ... import config
+from ... import branch_info, config
 
 # Global variables
 app = adsk.core.Application.get()
@@ -18,8 +18,8 @@ def debug_log(message):
         app.log(message)
 
 # Command identity information
-CMD_ID = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_extrusion'
-CMD_NAME = 'Aluminum Extrusion'
+CMD_ID = branch_info.scoped_id(f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_extrusion', config.ADDIN_PATH)
+CMD_NAME = branch_info.label('Aluminum Extrusion', config.ADDIN_PATH)
 CMD_DESC = 'Create aluminum extrusion profiles from DXF files'
 
 # Command placement in the UI
