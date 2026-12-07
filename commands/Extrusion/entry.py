@@ -22,7 +22,7 @@ IS_PROMOTED = True
 
 dxf_parent_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'dxf_profiles')
 
-SERIES_OPTIONS = ['2020']
+SERIES_OPTIONS = ['2020', '3030', '4040']
 
 
 def _app_ui():
@@ -183,6 +183,8 @@ class SeriesSelectionChangedHandler(adsk.core.InputChangedEventHandler):
                 profileInput = inputs.itemById('profile')
                 profileInput.listItems.clear()
 
+                if not seriesInput or not seriesInput.selectedItem:
+                    return
                 selectedSeries = seriesInput.selectedItem.name
                 profiles = helpers.list_profiles(dxf_parent_dir, selectedSeries)
 
@@ -217,7 +219,7 @@ class CommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
                 'series', 'Series', adsk.core.DropDownStyles.TextListDropDownStyle
             )
             seriesItems = seriesDropdown.listItems
-            for series in SERIES_OPTIONS:
+            for series in (helpers.list_series(dxf_parent_dir) or SERIES_OPTIONS):
                 seriesItems.add(series, False)
             if seriesItems.count > 0:
                 seriesItems.item(0).isSelected = True

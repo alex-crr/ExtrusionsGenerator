@@ -31,7 +31,7 @@ APP_ENTRY = f"{MODULE}{_SUFFIX}" if _SUFFIX else MODULE
 AUTHOR = "Alexandre Courrieu"
 EMAIL = "alexandre@courri.eu"
 URL = "https://github.com/alex-crr/ExtrusionsGenerator"
-DESCRIPTION = "Insert 20-series aluminium extrusion profiles at a chosen length."
+DESCRIPTION = "Insert 20-, 30- and 40-series aluminium extrusion profiles at a chosen length."
 
 UPGRADE_CODE = (
     "{%s}" % uuid.uuid5(uuid.UUID(_BASE_UPGRADE), _BRANCH)
@@ -44,6 +44,18 @@ BUNDLE = (
     if _SUFFIX else "ADSK.Courrieu.Extrusions.bundle"
 )
 
+def _dxf_contents():
+    base = os.path.join(ROOT, "dxf_profiles")
+    out = []
+    for series in sorted(os.listdir(base)):
+        sdir = os.path.join(base, series)
+        if os.path.isdir(sdir):
+            for fname in sorted(os.listdir(sdir)):
+                if fname.lower().endswith(".dxf"):
+                    out.append(f"dxf_profiles/{series}/{fname}")
+    return out
+
+
 # Runtime files copied into Contents/ (everything else stays out of the bundle).
 CONTENTS = [
     "Extrusions.py", "Extrusions.manifest", "branch_info.py", "config.py",
@@ -52,7 +64,7 @@ CONTENTS = [
     "resources/Extrusion/16x16-normal.png", "resources/Extrusion/32x32-normal.png",
     "resources/Extrusion/64x64-normal.png",
     "help.html",
-] + ["dxf_profiles/2020/" + f for f in sorted(os.listdir(os.path.join(ROOT, "dxf_profiles", "2020")))]
+] + _dxf_contents()
 
 PACKAGE_CONTENTS = f"""<?xml version="1.0" encoding="utf-8"?>
 <ApplicationPackage SchemaVersion="1.0" AutodeskProduct="Fusion360"

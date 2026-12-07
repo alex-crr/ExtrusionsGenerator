@@ -3,6 +3,18 @@ import math
 import os
 
 
+def list_series(dxf_parent_dir: str) -> list[str]:
+    """Return sorted series directory names that contain at least one .dxf file."""
+    if not os.path.isdir(dxf_parent_dir):
+        return []
+    out = []
+    for entry in sorted(os.listdir(dxf_parent_dir)):
+        sdir = os.path.join(dxf_parent_dir, entry)
+        if os.path.isdir(sdir) and any(f.lower().endswith('.dxf') for f in os.listdir(sdir)):
+            out.append(entry)
+    return out
+
+
 def list_profiles(dxf_parent_dir: str, series: str) -> list[str]:
     """Return sorted DXF profile names (without extension) for a series."""
     series_dir = os.path.join(dxf_parent_dir, series)

@@ -52,11 +52,24 @@ def _make_adsk_stubs():
 
 
 class TestHelpers(unittest.TestCase):
-    def test_list_profiles(self):
+    def test_list_series_and_profiles(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        names = helpers.list_profiles(os.path.join(root, "dxf_profiles"), "2020")
-        self.assertEqual(names, ["2020", "2040", "2060", "2080", "4040", "C4080"])
-        self.assertEqual(helpers.list_profiles(os.path.join(root, "dxf_profiles"), "missing"), [])
+        dxf_dir = os.path.join(root, "dxf_profiles")
+        self.assertEqual(helpers.list_series(dxf_dir), ["2020", "3030", "4040"])
+        self.assertEqual(helpers.list_series(os.path.join(root, "missing")), [])
+        self.assertEqual(
+            helpers.list_profiles(dxf_dir, "2020"),
+            ["2020", "2040", "2060", "2080", "4040", "C4080"],
+        )
+        self.assertEqual(
+            helpers.list_profiles(dxf_dir, "3030"),
+            ["3030", "3060", "3090", "6060"],
+        )
+        self.assertEqual(
+            helpers.list_profiles(dxf_dir, "4040"),
+            ["40120", "4040", "4080", "8080"],
+        )
+        self.assertEqual(helpers.list_profiles(dxf_dir, "missing"), [])
 
     def test_component_name_and_valid_length(self):
         self.assertEqual(helpers.component_name("2020", "2040", 10.0), "2020_2040_100")
@@ -104,9 +117,32 @@ class TestExtrusions(unittest.TestCase):
             series_dd.listItems.item.return_value.name = "2020"
             cmd.commandInputs.addDropDownCommandInput.side_effect = [series_dd, MagicMock()]
             entry.CommandCreatedHandler().notify(MagicMock(command=cmd))
+            added_series = [c.args[0] for c in series_dd.listItems.add.call_args_list]
+            self.assertEqual(added_series, ["2020", "3030", "4040"])
             cmd.commandInputs.addValueInput.assert_called_once_with(
                 "length", "Length (mm)", "mm", ("real", 10.0)
             )
+
+    def test_series_selection_changed_updates_profiles(self):
+        stubs, _ = _make_adsk_stubs()
+        entry = self._load_entry(stubs)
+        with patch.dict(sys.modules, stubs):
+            for series, expected in [
+                ("3030", ["3030", "3060", "3090", "6060"]),
+                ("4040", ["40120", "4040", "4080", "8080"]),
+            ]:
+                series_input = MagicMock()
+                series_input.selectedItem.name = series
+                profile_input = MagicMock()
+                args = MagicMock()
+                args.input.id = "series"
+                args.inputs.itemById.side_effect = lambda k: (
+                    series_input if k == "series" else profile_input
+                )
+                entry.SeriesSelectionChangedHandler().notify(args)
+                profile_input.listItems.clear.assert_called_once()
+                added = [c.args[0] for c in profile_input.listItems.add.call_args_list]
+                self.assertEqual(added, expected)
 
     def test_selects_largest_area_profile(self):
         stubs, app = _make_adsk_stubs()
