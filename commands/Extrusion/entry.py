@@ -1,38 +1,59 @@
-import adsk.core
-import adsk.fusion
-import adsk.cam
 import os
 import traceback
 
-# Relative import: a bare `import config` can pick up another add-in's module.
+import adsk.core
+import adsk.fusion
+import adsk.cam
+
 from ... import branch_info, config
+from . import helpers
 
-# Global variables
-app = adsk.core.Application.get()
-ui = app.userInterface
 handlers = []
+_command_handlers = []
 
-# Helper function for debug logging to Fusion 360
-def debug_log(message):
-    if config.DEBUG:
-        app.log(message)
-
-# Command identity information
 CMD_ID = branch_info.scoped_id(f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_extrusion', config.ADDIN_PATH)
 CMD_NAME = branch_info.label('Aluminum Extrusion', config.ADDIN_PATH)
 CMD_DESC = 'Create aluminum extrusion profiles from DXF files'
 
-# Command placement in the UI
-WORKSPACE_ID = 'FusionSolidEnvironment'  # Solid workspace
-PANEL_ID = 'SolidCreatePanel'            # Create panel
-COMMAND_BESIDE_ID = 'PrimitivePipe'      # Will be placed after the Pipe command
-IS_PROMOTED = True                       # Show in toolbar, not just in dropdown
+WORKSPACE_ID = 'FusionSolidEnvironment'
+PANEL_ID = 'SolidCreatePanel'
+COMMAND_BESIDE_ID = 'PrimitivePipe'
+IS_PROMOTED = True
 
-# Path to DXF files (parent directory)
 dxf_parent_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'dxf_profiles')
 
-# Series options
-SERIES_OPTIONS = ['2020']  # ponytail: 3030/4040 DXFs live on the dev branch until profiles exist
+SERIES_OPTIONS = ['2020']
+
+
+def _app_ui():
+    app = adsk.core.Application.get()
+    return app, app.userInterface
+
+
+def debug_log(message):
+    if config.DEBUG:
+        app, _ = _app_ui()
+        app.log(message)
+
+
+class CommandValidateHandler(adsk.core.ValidateInputsEventHandler):
+    def notify(self, args):
+        try:
+            inputs = args.inputs
+            profile_input = inputs.itemById('profile')
+            length_input = inputs.itemById('length')
+            if not profile_input or not length_input:
+                args.areInputsValid = False
+                return
+            has_profile = getattr(profile_input, 'selectedItem', None) is not None
+            args.areInputsValid = has_profile and helpers.is_valid_length(length_input.value)
+        except Exception:
+            args.areInputsValid = False
+
+
+class CommandDestroyHandler(adsk.core.CommandEventHandler):
+    def notify(self, args):
+        _command_handlers.clear()
 
 
 class CommandExecuteHandler(adsk.core.CommandEventHandler):
@@ -40,170 +61,138 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
         super().__init__()
 
     def notify(self, args):
+        app, ui = _app_ui()
         try:
             eventArgs = adsk.core.CommandEventArgs.cast(args)
             inputs = eventArgs.command.commandInputs
 
-            # Get input values
             seriesInput = inputs.itemById('series')
             profileInput = inputs.itemById('profile')
             lengthInput = inputs.itemById('length')
 
+            if not seriesInput.selectedItem or not profileInput.selectedItem:
+                ui.messageBox('Please select a series and profile.')
+                return
+
             seriesName = seriesInput.selectedItem.name
             profileName = profileInput.selectedItem.name
             length = lengthInput.value
+            if not helpers.is_valid_length(length):
+                ui.messageBox('Extrusion length must be greater than zero.')
+                return
 
-            # Path to selected series subfolder
-            dxf_dir = os.path.join(dxf_parent_dir, seriesName)
-            dxfPath = os.path.join(dxf_dir, f'{profileName}.dxf')
-
+            dxfPath = os.path.join(dxf_parent_dir, seriesName, f'{profileName}.dxf')
             if not os.path.exists(dxfPath):
                 ui.messageBox(f'DXF not found: {dxfPath}')
                 return
 
-            # Create a new component
             design = adsk.fusion.Design.cast(app.activeProduct)
             if not design:
                 ui.messageBox('No active Fusion design')
                 return
-                
+
             rootComp = design.rootComponent
-            
-            # Get the initial timeline marker - to know where we started
-            timeline = design.timeline
-            startingTimelineIndex = timeline.count - 1
-            
+
+            timeline = None
+            startingTimelineIndex = -1
+            try:
+                timeline = design.timeline
+                startingTimelineIndex = timeline.count - 1
+            except Exception:
+                timeline = None
+
             occ = rootComp.occurrences.addNewComponent(adsk.core.Matrix3D.create())
             comp = occ.component
-            
-            # Updated naming convention: series_profile_type_length
-            comp.name = f"{seriesName}_{profileName}_{int(length * 10)}"
+            comp.name = helpers.component_name(seriesName, profileName, length)
 
-            # FIXED: Don't create a sketch directly - just get the XY plane reference
             xyPlane = comp.xYConstructionPlane
-            
-            # Use the ImportManager for reliable DXF import - this will create one sketch
             importManager = app.importManager
             dxfOptions = importManager.createDXF2DImportOptions(dxfPath, xyPlane)
             importManager.importToTarget(dxfOptions, comp)
-            
-            # Find the imported sketch
+
             sketch = None
             for sk in comp.sketches:
-                sketch = sk  # There should only be one sketch after import
-                sketch.name = profileName  # Rename it
+                sketch = sk
+                sketch.name = profileName
                 break
-                
+
             if not sketch:
                 ui.messageBox('Failed to import sketch from DXF file')
                 return
-            
-            # Wait for computation to complete
+
             adsk.doEvents()
             sketch.isComputeDeferred = False
             adsk.doEvents()
-            
-            # Check for profiles
+
             if sketch.profiles.count == 0:
-                # Try to fix gaps
                 tolerance = adsk.core.ValueInput.createByReal(0.01)
                 sketch.fixAll(tolerance)
-                adsk.doEvents()  # Give Fusion time to process
-                
-                # If still no profiles, exit with error
+                adsk.doEvents()
+
                 if sketch.profiles.count == 0:
-                    ui.messageBox('No profiles could be created from the DXF.\n\n' + 
-                                  'Try cleaning up the DXF file in your CAD application.')
+                    ui.messageBox(
+                        'No profiles could be created from the DXF.\n\n'
+                        'Try cleaning up the DXF file in your CAD application.'
+                    )
                     return
-            
-            # Use the first profile for extrusion
-            prof = sketch.profiles.item(0)
-            
-            # Create the extrusion
+
+            prof = helpers.select_outer_profile(sketch.profiles)
+            if not prof:
+                ui.messageBox('No valid extrusion profile found.')
+                return
+
             extrudes = comp.features.extrudeFeatures
             distance = adsk.core.ValueInput.createByReal(length)
-            extrude = extrudes.addSimple(prof, distance, adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
-            
-            # Assign Aluminum material silently
+            extrudes.addSimple(prof, distance, adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
+
             try:
-                # Get the Fusion Material Library
                 materialLib = app.materialLibraries.itemByName('Fusion Material Library')
                 if materialLib:
-                    # Try Aluminum first, then Gold as fallback
                     material = materialLib.materials.itemByName('Aluminum')
-                    if not material:
-                        material = materialLib.materials.itemByName('Gold')
-                    
-                    # Apply material if found
                     if material:
                         comp.material = material
-            except:
-                # Silently continue if material assignment fails
+            except Exception:
                 pass
-            
-            # IMPROVED: Timeline compression
-            try:
-                # Get the final timeline marker
-                endingTimelineIndex = timeline.count - 1
-                
-                # Only create a group if we have at least two operations
-                if endingTimelineIndex > startingTimelineIndex:
-                    newGroup = timeline.timelineGroups.add(startingTimelineIndex + 1, endingTimelineIndex)
-                    newGroup.name = f"Extrusion {profileName}"
-                    newGroup.isCollapsed = True
-            except:
-                # Silently fail if grouping doesn't work
-                pass
+
+            if timeline is not None:
+                try:
+                    endingTimelineIndex = timeline.count - 1
+                    if endingTimelineIndex > startingTimelineIndex:
+                        newGroup = timeline.timelineGroups.add(startingTimelineIndex + 1, endingTimelineIndex)
+                        newGroup.name = f"Extrusion {profileName}"
+                        newGroup.isCollapsed = True
+                except Exception:
+                    pass
 
         except Exception as e:
             if ui:
                 ui.messageBox(f'Failed: {str(e)}\n\n{traceback.format_exc()}')
 
 
-# Handler for when inputs change
 class SeriesSelectionChangedHandler(adsk.core.InputChangedEventHandler):
     def __init__(self):
         super().__init__()
-        
+
     def notify(self, args):
+        _, ui = _app_ui()
         try:
-            # Get the input that triggered this event
             changedInput = args.input
-            
-            # Only respond if the series dropdown was changed
             if changedInput.id == 'series':
-                # Get the command inputs
                 inputs = args.inputs
-                
-                # Get both dropdowns
                 seriesInput = inputs.itemById('series')
                 profileInput = inputs.itemById('profile')
-                
-                # Clear profile dropdown
                 profileInput.listItems.clear()
-                
-                # Get selected series
+
                 selectedSeries = seriesInput.selectedItem.name
-                seriesDir = os.path.join(dxf_parent_dir, selectedSeries)
-                
-                if not os.path.isdir(seriesDir):
-                    ui.messageBox(f'No profiles installed for the {selectedSeries} series.')
-                    return
-                
-                # Populate profile dropdown with DXF files from the selected series
-                dxf_files = sorted(f for f in os.listdir(seriesDir) if f.endswith('.dxf'))
-                
-                if dxf_files:
-                    for filename in dxf_files:
-                        name = os.path.splitext(filename)[0]
+                profiles = helpers.list_profiles(dxf_parent_dir, selectedSeries)
+
+                if profiles:
+                    for name in profiles:
                         profileInput.listItems.add(name, False)
-                    
-                    # Select first item
-                    if profileInput.listItems.count > 0:
-                        profileInput.listItems.item(0).isSelected = True
+                    profileInput.listItems.item(0).isSelected = True
                 else:
-                    ui.messageBox(f'No DXF files found in {seriesDir}. Please add your profile DXF files for {selectedSeries} series there.')
-                
+                    ui.messageBox(f'No DXF profiles found for the {selectedSeries} series.')
+
         except Exception as e:
             if ui:
                 ui.messageBox(f'Failed: {str(e)}\n\n{traceback.format_exc()}')
@@ -214,58 +203,56 @@ class CommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
         super().__init__()
 
     def notify(self, args):
+        _, ui = _app_ui()
         try:
+            _command_handlers.clear()
             cmd = adsk.core.Command.cast(args.command)
-            cmd.helpFile = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'help.html')
+            cmd.helpFile = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                'help.html',
+            )
             inputs = cmd.commandInputs
 
-            # Create series dropdown
-            seriesDropdown = inputs.addDropDownCommandInput('series', 'Series', adsk.core.DropDownStyles.TextListDropDownStyle)
+            seriesDropdown = inputs.addDropDownCommandInput(
+                'series', 'Series', adsk.core.DropDownStyles.TextListDropDownStyle
+            )
             seriesItems = seriesDropdown.listItems
-            
-            # Add series options
             for series in SERIES_OPTIONS:
                 seriesItems.add(series, False)
-            
-            # Select first series by default
             if seriesItems.count > 0:
                 seriesItems.item(0).isSelected = True
-            
-            # Create profile dropdown (will be populated based on selected series)
-            profileDropdown = inputs.addDropDownCommandInput('profile', 'Profile', adsk.core.DropDownStyles.TextListDropDownStyle)
-            
-            # Add length input
-            inputs.addValueInput('length', 'Length (mm)', 'mm', adsk.core.ValueInput.createByReal(100))
-            
-            # Populate profile dropdown initially
-            selectedSeries = seriesItems.item(0).name
-            seriesDir = os.path.join(dxf_parent_dir, selectedSeries)
-            
-            if not os.path.isdir(seriesDir):
-                ui.messageBox(f'No profiles installed for the {selectedSeries} series. Reinstall the add-in.')
-            else:
-                # Add profiles from selected series
-                dxf_files = sorted(f for f in os.listdir(seriesDir) if f.endswith('.dxf'))
-                
-                if dxf_files:
-                    for filename in dxf_files:
-                        name = os.path.splitext(filename)[0]
-                        profileDropdown.listItems.add(name, False)
-                    
-                    if profileDropdown.listItems.count > 0:
-                        profileDropdown.listItems.item(0).isSelected = True
-                else:
-                    ui.messageBox(f'No DXF files found in {seriesDir}. Please add your profile DXF files for {selectedSeries} series there.')
 
-            # Add event handlers for command execution
+            profileDropdown = inputs.addDropDownCommandInput(
+                'profile', 'Profile', adsk.core.DropDownStyles.TextListDropDownStyle
+            )
+
+            # Fusion API internal length unit is cm (10.0 cm = 100 mm).
+            inputs.addValueInput('length', 'Length (mm)', 'mm', adsk.core.ValueInput.createByReal(10.0))
+
+            selectedSeries = seriesItems.item(0).name
+            profiles = helpers.list_profiles(dxf_parent_dir, selectedSeries)
+            if profiles:
+                for name in profiles:
+                    profileDropdown.listItems.add(name, False)
+                profileDropdown.listItems.item(0).isSelected = True
+            else:
+                ui.messageBox(f'No DXF profiles found for the {selectedSeries} series. Reinstall the add-in.')
+
             onExecute = CommandExecuteHandler()
             cmd.execute.add(onExecute)
-            handlers.append(onExecute)
-            
-            # Add event handler for input changes - connect to the command, not the dropdown
+            _command_handlers.append(onExecute)
+
             onSeriesChanged = SeriesSelectionChangedHandler()
             cmd.inputChanged.add(onSeriesChanged)
-            handlers.append(onSeriesChanged)
+            _command_handlers.append(onSeriesChanged)
+
+            onValidate = CommandValidateHandler()
+            cmd.validateInputs.add(onValidate)
+            _command_handlers.append(onValidate)
+
+            onDestroy = CommandDestroyHandler()
+            cmd.destroy.add(onDestroy)
+            _command_handlers.append(onDestroy)
 
         except Exception as e:
             if ui:
@@ -273,43 +260,43 @@ class CommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
 
 
 def start():
+    _, ui = _app_ui()
     try:
-        # Get the command definition or create it if it doesn't exist
         cmdDef = ui.commandDefinitions.itemById(CMD_ID)
         if not cmdDef:
             cmdDef = ui.commandDefinitions.addButtonDefinition(CMD_ID, CMD_NAME, CMD_DESC)
-        
-        # Set the icon for the command
-        resourceFolder = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'resources', 'Extrusion')
+
+        resourceFolder = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            'resources',
+            'Extrusion',
+        )
         cmdDef.resourceFolder = resourceFolder
-        
-        # Connect to command created event
+
         onCommandCreated = CommandCreatedHandler()
         cmdDef.commandCreated.add(onCommandCreated)
         handlers.append(onCommandCreated)
-        
-        # Add the command to the Create panel in the Solid workspace
+
         workspace = ui.workspaces.itemById(WORKSPACE_ID)
         if workspace:
             panel = workspace.toolbarPanels.itemById(PANEL_ID)
             if panel:
-                # Add a button control to the panel
                 control = panel.controls.itemById(CMD_ID)
                 if not control:
                     control = panel.controls.addCommand(cmdDef, COMMAND_BESIDE_ID, False)
                     control.isPromoted = IS_PROMOTED
-        
+
         if config.DEBUG:
-            print(f'Aluminum Extrusion command created in CREATE panel.')
-            
+            print('Aluminum Extrusion command created in CREATE panel.')
+
     except Exception as e:
         if ui:
             ui.messageBox(f'Failed to start: {str(e)}')
 
 
 def stop():
+    _, ui = _app_ui()
     try:
-        # Clean up the UI when the add-in is stopped
         workspace = ui.workspaces.itemById(WORKSPACE_ID)
         if workspace:
             panel = workspace.toolbarPanels.itemById(PANEL_ID)
@@ -317,14 +304,14 @@ def stop():
                 control = panel.controls.itemById(CMD_ID)
                 if control:
                     control.deleteMe()
-                    
+
         cmdDef = ui.commandDefinitions.itemById(CMD_ID)
         if cmdDef:
             cmdDef.deleteMe()
-            
-        # Clear the handlers
+
+        _command_handlers.clear()
         handlers.clear()
-            
+
     except Exception as e:
         if ui:
             ui.messageBox(f'Failed to clean up: {str(e)}')

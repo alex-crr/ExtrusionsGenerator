@@ -1,9 +1,18 @@
 import importlib
+import importlib.util
 import os
 import sys
 import types
 import unittest
 from unittest.mock import MagicMock, patch
+
+_HELPERS_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "commands", "Extrusion", "helpers.py",
+)
+_spec = importlib.util.spec_from_file_location("extrusion_helpers", _HELPERS_PATH)
+helpers = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(helpers)
 
 
 def _make_adsk_stubs():
@@ -42,28 +51,48 @@ def _make_adsk_stubs():
     return {"adsk": adsk, "adsk.core": core, "adsk.fusion": fusion, "adsk.cam": cam}, app
 
 
-class TestExtrusions(unittest.TestCase):
-    def test_dxf_profiles_present(self):
+class TestHelpers(unittest.TestCase):
+    def test_list_profiles(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        d = os.path.join(root, "dxf_profiles", "2020")
-        names = sorted(os.path.splitext(f)[0] for f in os.listdir(d) if f.lower().endswith(".dxf"))
+        names = helpers.list_profiles(os.path.join(root, "dxf_profiles"), "2020")
         self.assertEqual(names, ["2020", "2040", "2060", "2080", "4040", "C4080"])
+        self.assertEqual(helpers.list_profiles(os.path.join(root, "dxf_profiles"), "missing"), [])
 
+    def test_component_name_and_valid_length(self):
+        self.assertEqual(helpers.component_name("2020", "2040", 10.0), "2020_2040_100")
+        self.assertTrue(helpers.is_valid_length(10.0))
+        for bad in (0, 0.0, -5.0, float("inf"), float("nan"), True, "10"):
+            self.assertFalse(helpers.is_valid_length(bad), repr(bad))
+
+    def test_select_outer_profile(self):
+        small = MagicMock()
+        small.areaProperties.return_value = MagicMock(area=1.0)
+        large = MagicMock()
+        large.areaProperties.return_value = MagicMock(area=4.0)
+        profiles = MagicMock(count=2)
+        profiles.item.side_effect = lambda idx: [small, large][idx]
+        self.assertIs(helpers.select_outer_profile(profiles), large)
+
+
+class TestExtrusions(unittest.TestCase):
     def _load_entry(self, stubs):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        parent = os.path.dirname(root)
+        pkg_name = os.path.basename(root)
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
         for k in list(sys.modules):
-            if k.startswith("commands.Extrusion"):
+            if k == pkg_name or k.startswith(pkg_name + "."):
                 sys.modules.pop(k, None)
         with patch.dict(sys.modules, stubs):
-            return importlib.import_module("commands.Extrusion.entry")
+            return importlib.import_module(f"{pkg_name}.commands.Extrusion.entry")
 
-    @unittest.expectedFailure
     def test_import_entry_does_not_call_application_get(self):
-        stubs, app = _make_adsk_stubs()
+        stubs, _ = _make_adsk_stubs()
         app_cls = stubs["adsk.core"].Application
         self._load_entry(stubs)
         app_cls.get.assert_not_called()
 
-    @unittest.expectedFailure
     def test_default_length_is_100mm_ie_10cm(self):
         stubs, _ = _make_adsk_stubs()
         entry = self._load_entry(stubs)
@@ -71,7 +100,7 @@ class TestExtrusions(unittest.TestCase):
             cmd = MagicMock()
             series_dd = MagicMock()
             series_dd.listItems.count = 1
-            series_dd.listItems.item.return_value = MagicMock(name="2020")
+            series_dd.listItems.item.return_value = MagicMock()
             series_dd.listItems.item.return_value.name = "2020"
             cmd.commandInputs.addDropDownCommandInput.side_effect = [series_dd, MagicMock()]
             entry.CommandCreatedHandler().notify(MagicMock(command=cmd))
@@ -79,7 +108,6 @@ class TestExtrusions(unittest.TestCase):
                 "length", "Length (mm)", "mm", ("real", 10.0)
             )
 
-    @unittest.expectedFailure
     def test_selects_largest_area_profile(self):
         stubs, app = _make_adsk_stubs()
         entry = self._load_entry(stubs)
@@ -113,7 +141,6 @@ class TestExtrusions(unittest.TestCase):
             chosen_prof = comp.features.extrudeFeatures.addSimple.call_args[0][0]
             self.assertIs(chosen_prof, large)
 
-    @unittest.expectedFailure
     def test_direct_modeling_without_timeline_succeeds(self):
         stubs, app = _make_adsk_stubs()
         entry = self._load_entry(stubs)
@@ -149,7 +176,6 @@ class TestExtrusions(unittest.TestCase):
             entry.CommandExecuteHandler().notify(MagicMock(command=cmd))
             comp.features.extrudeFeatures.addSimple.assert_called_once()
 
-    @unittest.expectedFailure
     def test_validate_handler_rejects_non_positive_length(self):
         stubs, _ = _make_adsk_stubs()
         entry = self._load_entry(stubs)
@@ -162,7 +188,6 @@ class TestExtrusions(unittest.TestCase):
             handler.notify(args)
             self.assertFalse(args.areInputsValid)
 
-    @unittest.expectedFailure
     def test_no_gold_fallback_when_aluminum_missing(self):
         stubs, app = _make_adsk_stubs()
         entry = self._load_entry(stubs)
